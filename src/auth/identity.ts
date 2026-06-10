@@ -15,15 +15,41 @@ import {
   serializeAuthenticationRecord,
   deserializeAuthenticationRecord,
 } from '@azure/identity';
-import { cachePersistencePlugin } from '@azure/identity-cache-persistence';
 import { info, warn, error as logError } from '../utils/logger.js';
 import { AuthenticationError, ConfigurationError } from '../utils/errors.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 
-// Enable persistent token caching
-useIdentityPlugin(cachePersistencePlugin);
+/**
+ * Whether persistent (OS-keychain) token caching is available.
+ *
+ * @azure/identity-cache-persistence pulls in @azure/msal-node-extensions,
+ * whose NativeBrokerPlugin eagerly imports the platform-specific native
+ * package @azure/msal-node-runtime. On platforms / Node versions where that
+ * native dependency is missing or fails to resolve (ERR_MODULE_NOT_FOUND),
+ * a top-level static import would crash the whole process at startup, which
+ * for a STDIO MCP server surfaces as "MCP error -32000: Connection closed".
+ *
+ * Loading the plugin via a guarded dynamic import keeps that failure
+ * non-fatal: persistence is enabled where it works and we silently fall back
+ * to in-memory caching everywhere else. tokenCachePersistenceOptions is only
+ * passed to credentials when this flag is true (otherwise MSAL throws
+ * "Persistent token caching was requested, but no persistence provider
+ * was registered").
+ */
+let persistenceAvailable = false;
+try {
+  const { cachePersistencePlugin } = await import('@azure/identity-cache-persistence');
+  useIdentityPlugin(cachePersistencePlugin);
+  persistenceAvailable = true;
+  info('Persistent token cache enabled (OS credential store)');
+} catch (error) {
+  warn(
+    'Persistent token cache unavailable - falling back to in-memory cache only',
+    { error: error instanceof Error ? error.message : String(error) }
+  );
+}
 
 /**
  * Authentication method types
@@ -210,10 +236,14 @@ export class AuthenticationManager {
       clientId,
       redirectUri,
       authenticationRecord: authRecord || undefined,
-      tokenCachePersistenceOptions: {
-        enabled: true,
-        name: 'm365-copilot-mcp-cache',
-      },
+      // Only request persistence when the plugin actually loaded; otherwise
+      // MSAL throws because no persistence provider is registered.
+      ...(persistenceAvailable && {
+        tokenCachePersistenceOptions: {
+          enabled: true,
+          name: 'm365-copilot-mcp-cache',
+        },
+      }),
     });
   }
 
@@ -232,10 +262,14 @@ export class AuthenticationManager {
       clientId,
       userPromptCallback: this.deviceCodeCallback.bind(this),
       authenticationRecord: authRecord || undefined,
-      tokenCachePersistenceOptions: {
-        enabled: true,
-        name: 'm365-copilot-mcp-cache',
-      },
+      // Only request persistence when the plugin actually loaded; otherwise
+      // MSAL throws because no persistence provider is registered.
+      ...(persistenceAvailable && {
+        tokenCachePersistenceOptions: {
+          enabled: true,
+          name: 'm365-copilot-mcp-cache',
+        },
+      }),
     });
   }
 
